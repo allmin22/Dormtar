@@ -50,8 +50,43 @@ RECT_W, RECT_H = 600, 120
 #   통기타 사운드홀 중심은 대략 24프렛 위치(스케일의 3/4) 근처
 STRUM_FRET_START = 19.0
 STRUM_FRET_END = 28.0
+# 스트럼존을 지판에 붙여서 지판 추적과 같이 움직이기 (z로 찍은 스트럼존도). False = 찍은 화면 위치에 고정
+#   지판 추적(BOARD_TRACK="feature")이 스트럼존 주변(사운드홀/바디) 특징점도 같이 써서 멀리 있는 스트럼존도 맞춘다
+STRUM_ZONE_FOLLOW = True
+# 따라갈 때 찍은 스트럼존의 크기(위아래 간격, 판정선 간격)를 그대로 유지하고 위치·기울기만 따라감.
+#   False = 기타 원근/거리에 맞춰 스트럼존 모양도 같이 변함 (간격이 흔들릴 수 있음)
+STRUM_ZONE_KEEP_SIZE = True
 # 스트럼존 줄 방향 여유 (v: 0=6번줄, 1=1번줄)
 STRUM_V_MARGIN = 0.35
+
+# 지판 추적 (board_tracker.py). 실행 중 't' 키로 feature -> hough -> off 전환
+#   "feature" = (기본) 한 번 찍은 지판을 광류 + 기준 이미지 ORB 매칭으로 매 프레임 따라감. 손 영역은 제외
+#   "hough"   = 예전 방식 (지판 주변 Hough 재검출 + EMA, 조금 움직일 때만)
+#   "off"     = 추적 안 함 (찍은 위치 고정)
+BOARD_TRACK = "feature"
+BOARD_REF_PATH = os.path.join(ROOT, "calib", "fretboard_ref.png")   # 캘리브할 때 지판 사진 (다음 실행 때 자동으로 위치 찾기)
+TRACK_REGION = (-0.3, 2.5, -0.15, 1.15)  # 특징점 뽑을 영역, 지판 평면 좌표 (x0, x1, y0, y1). 줄 방향(y)은 지판 폭만큼만:
+                                        #   더 넓히면 뒤 배경(가만히 있음)이 섞여 기타가 움직여도 덜 따라감
+                                        #   x: 너트=0, FAR_FRET=1 (2.5 ≈ 15프렛), y: 6번줄=0, 1번줄=1
+TRACK_ORB_SEARCH = (-1.5, 3.5, -2.5, 3.5)  # ORB 재정렬 때 찾을 범위 (더 넓게)
+TRACK_HAND_GROW = 1.3             # 손 마스크를 랜드마크 껍질보다 몇 배 크게 (손가락 그림자/블러 포함)
+TRACK_HAND_PAD_PX = 15            # + 고정 여유(px). 지판이 손을 따라 움직이면 ↑
+TRACK_PROC_WIDTH = 960            # 이 폭으로 줄여서 추적 (속도). None = 원본. 너무 줄이면 프렛/줄이 뭉개져 정확도 ↓
+TRACK_MAX_POINTS = 300            # 광류로 따라갈 특징점 최대 개수
+TRACK_MIN_POINTS = 12             # 이보다 적으면 광류 실패로 보고 ORB로
+TRACK_RESEED_BELOW = 80           # 살아남은 점이 이보다 적으면 새로 뽑기
+TRACK_MAX_JUMP = 0.15             # 한 프레임에 지판 길이(너트~FAR_FRET)의 이 비율 넘게 움직이면 광류 대신 ORB로 확인
+TRACK_LK_MODEL = "affine"         # 프레임 간 움직임 모델: "affine" (기본, 멀리 있는 스트럼존까지 안정) / "homography"
+TRACK_MIN_SPREAD = 0.35           # 살아남은 점이 지판 길이의 이 비율보다 좁게 몰려 있으면 원근 대신 이동/회전/크기만 추정
+TRACK_FB_ERR = 1.5                # 앞뒤 광류 불일치 허용(px)
+TRACK_RANSAC_PX = 3.0             # 호모그래피 RANSAC 허용 오차(px)
+TRACK_ORB_FEATURES = 2000
+TRACK_ORB_RATIO = 0.75            # ORB 매칭 비율 테스트 (작을수록 엄격)
+TRACK_MIN_MATCHES = 15            # ORB 재정렬 최소 매칭 수
+TRACK_REANCHOR_EVERY = 5          # 몇 프레임마다 기준 이미지로 drift 보정
+TRACK_REANCHOR_BLEND = 0.3        # 보정 때 ORB 결과를 섞는 비율 (클수록 빨리 붙지만 떨림 ↑)
+TRACK_REANCHOR_MAX_DIFF = 0.15    # 보정 때 ORB 결과가 광류 결과와 (지판 길이 x 이 비율 + 10px) 넘게 다르면 이번 보정은 건너뜀
+TRACK_LOST_RELOCATE = 5           # 이만큼 연속으로 놓치면 화면 전체에서 기준 지판 찾기
 
 # Hough 파라미터
 CANNY_LO, CANNY_HI = 50, 150
@@ -66,6 +101,24 @@ CHORD_TEMPERATURE = 0.6           # softmax 온도 (작을수록 거리 차이�
 PRIOR_CURRENT = 0.40              # 진행 사전확률: 현재 코드
 PRIOR_NEXT = 0.40                 #                다음 코드
 CHORD_STABLE_FRAMES = 3           # 이 프레임 수만큼 연속으로 같아야 코드 변경
+
+# 코드 인식 좌표계 (실행 중 'c' 키로 전환, 템플릿은 모드별로 따로 저장)
+#   "hand"  = (기본) 지판 캘리브레이션 없이 왼손 자체를 기준으로 한 좌표계.
+#             손가락 뿌리관절(5,9,13,17) 중심을 원점, 새끼->검지 뿌리 방향을 x축, 손목->손가락 방향을 y축으로 놓고
+#             손 크기로 나눈 좌표에서 손가락 모양을 비교한다. 기타/카메라가 움직여도, 손이 화면 어디에 있어도 같은 값.
+#             단점: 같은 모양을 다른 프렛에서 잡는 코드(바레 F vs G 등)는 구분 못 함 -> 그럴 땐 "board"
+#   "board" = 지판 호모그래피로 (프렛 번호, 줄 번호) 좌표 (기존 방식, f/a 캘리브레이션 필요)
+#   "hand3d" = (기본) hand 와 같은 생각을 MediaPipe 3D 월드 좌표로: 손바닥 법선까지 3축 손 좌표계라
+#             카메라가 손을 비스듬히 봐도 모양이 안 찌그러지고, 손가락이 얼마나 굽었는지(깊이)도 반영
+#   ※ 실제 웹캠 테스트에서는 board + 지판 추적(BOARD_TRACK="feature")이 가장 잘 돼서 기본값을 board 로
+CHORD_FRAME = "board"
+HAND_FEAT_POINTS = [8, 12, 16, 20, 6, 10, 14, 18]   # hand 모드 특징점: 손끝 4개 + 둘째마디(PIP) 4개
+HAND3D_FEAT_SCALE = 6.0           # hand3d 모드 배율
+HAND_FEAT_SCALE = 6.0             # 손 크기 정규화 좌표에 곱하는 배율 (CHORD_TEMPERATURE 를 board 모드와 같이 쓰려고)
+HAND_MIN_SIZE_PX = 25             # 손이 이보다 작게(뿌리관절 폭, px) 보이거나 옆으로 누우면 특징 계산 안 함 (코드 유지)
+# board 모드: 손끝이 지판 밖(이 범위 밖)으로 나가면 엉뚱한 코드로 바뀌지 않게 인식을 멈추고 현재 코드 유지
+BOARD_FRET_RANGE = (-1.0, FAR_FRET + 2.0)
+BOARD_STRING_RANGE = (-0.5, 7.5)
 
 # ---------------- 손 추적 (MediaPipe) ----------------
 HAND_DET_CONF = 0.5               # 새로 손을 찾을 때 신뢰도

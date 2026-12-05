@@ -333,6 +333,7 @@ if __name__ == "__main__":
             frame = cv2.flip(frame, 1)
         t = time.perf_counter()
         hands = tracker.process(frame)
+        geo.update_tracking(frame, hands)          # 지판 추적 -> 스트럼존도 같이 이동 (STRUM_ZONE_FOLLOW)
         _, strum_hand = split_hands(hands, geo.fb, geo.zone) if geo.fb is not None else (None, None)
         if geo.fb is None and hands:      # 지판 없이 스트럼존만 있을 때: 존에 가까운 손
             strum_hand = min(hands, key=lambda h: abs(strum_uv(h, geo.zone)[1] - 0.5))

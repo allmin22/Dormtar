@@ -28,8 +28,9 @@ def ensure_model():
 
 
 class Hand:
-    def __init__(self, pts, label, score):
+    def __init__(self, pts, label, score, world=None):
         self.pts = pts          # (21,2) 픽셀 좌표
+        self.world = world      # (21,3) MediaPipe 3D 월드 좌표(m, 손 중심 원점) 또는 None
         self.label = label      # MediaPipe 'Left'/'Right' (카메라 반전 여부에 따라 뒤집힐 수 있음)
         self.score = score
 
@@ -81,9 +82,12 @@ class HandTracker:
     @staticmethod
     def _hands_from_result(res, w, h, ox=0.0, oy=0.0):
         hands = []
-        for lms, hd in zip(res.hand_landmarks, res.handedness):
+        worlds = getattr(res, "hand_world_landmarks", None) or [None] * len(res.hand_landmarks)
+        for lms, hd, wl in zip(res.hand_landmarks, res.handedness, worlds):
             pts = np.array([[ox + lm.x * w, oy + lm.y * h] for lm in lms], dtype=np.float64)
-            hands.append(Hand(pts, hd[0].category_name, hd[0].score))
+            world = (np.array([[lm.x, lm.y, lm.z] for lm in wl], dtype=np.float64)
+                     if wl is not None and len(wl) == 21 else None)
+            hands.append(Hand(pts, hd[0].category_name, hd[0].score, world))
         return hands
 
     def process(self, frame_bgr):
@@ -132,22 +136,40 @@ def draw_hand(img, hand, color=(0, 255, 0)):
         cv2.circle(img, tuple(p.astype(int)), 3, (255, 255, 255), -1)
 
 
-def split_hands(hands, fb, zone):
-    """왼손(코드)/오른손(스트럼)을 MediaPipe handedness가 아니라 '위치'로 구분.
-    지판 평면 x좌표(너트 쪽=작음)가 작은 손 = 코드 잡는 손. 왼손잡이/화면반전에도 동작."""
-    if fb is None or not hands:
+def split_hands(hands, fb, zone, nut_side="right"):
+    """왼손(코드)/오른손(스트럼)을 MediaPipe handedness가 아니라 '위치'로 구분. 왼손잡이/화면반전에도 동작.
+    - 지판 있음  : 지판 평면 x좌표(너트 쪽=작음)가 작은 손 = 코드 잡는 손
+    - 스트럼존만 : 스트럼존 중심에서 먼 손 = 코드 잡는 손 (손 1개면 존 근처인지로 판단)
+    - 둘 다 없음 : 화면에서 너트 쪽(nut_side)에 있는 손 = 코드 잡는 손 (지판 캘리브레이션 없는 hand 모드용)"""
+    if not hands:
         return None, None
-    xs = fb.to_plane([h.palm_center() for h in hands])[:, 0]
+    if fb is not None:
+        xs = fb.to_plane([h.palm_center() for h in hands])[:, 0]
+        if zone is not None:
+            xz = fb.to_plane(zone.to_image([[0.5, 0.5]]))[0, 0]
+        else:
+            xz = float(fb.fret_to_x(config.STRUM_FRET_START))
+        thr = (0.5 + xz) / 2.0                  # 지판 중앙과 스트럼존 중앙의 중간
+        order = np.argsort(xs)
+        if len(hands) >= 2:
+            return hands[order[0]], hands[order[-1]]
+        h = hands[0]
+        return (h, None) if xs[0] < thr else (None, h)
     if zone is not None:
-        xz = fb.to_plane(zone.to_image([[0.5, 0.5]]))[0, 0]
-    else:
-        xz = float(fb.fret_to_x(config.STRUM_FRET_START))
-    thr = (0.5 + xz) / 2.0                  # 지판 중앙과 스트럼존 중앙의 중간
-    order = np.argsort(xs)
+        c = zone.to_image([[0.5, 0.5]])[0]
+        span = np.linalg.norm(zone.to_image([[0, 0.5]])[0] - zone.to_image([[1, 0.5]])[0])
+        d = np.array([np.linalg.norm(h.palm_center() - c) for h in hands])
+        order = np.argsort(d)
+        if len(hands) >= 2:
+            return hands[order[-1]], hands[order[0]]
+        h = hands[0]
+        return (None, h) if d[0] < 1.5 * max(span, 1.0) else (h, None)
+    xs = np.array([h.palm_center()[0] for h in hands])
+    sign = 1.0 if nut_side == "right" else -1.0
+    order = np.argsort(-sign * xs)               # 너트 쪽부터
     if len(hands) >= 2:
         return hands[order[0]], hands[order[-1]]
-    h = hands[0]
-    return (h, None) if xs[0] < thr else (None, h)
+    return hands[0], None                        # 손 1개 + 기준 없음: 코드 손으로 간주
 
 
 if __name__ == "__main__":
